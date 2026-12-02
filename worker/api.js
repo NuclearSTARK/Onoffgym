@@ -1,7 +1,7 @@
 import {pushAdminRequest} from './push-admin-service.js';
 import {readRmCatalogue,writeRmCatalogue} from './rm-service.js';
 import {readMembership,memberPassAction,memberPassDelete,memberCheckIn,memberAttendanceCancel} from './member-service.js';
-import {membershipState} from '../web/membership.js';
+import {membershipAccess} from '../web/membership.js';
 import {tvPublicRoute,tvAdminSettings,tvConfiguration} from './tv-service.js';
 import {pushConfigured,validateSubscription,pushDigest,enqueuePush,drainPush} from './push.js';
 import {MOVEMENTS,KINDS,kstDate,releaseAt,validateWorkouts,workoutSchedule,youtubeId,DEFAULT_BANNER,validBanner} from '../web/core.js';
@@ -18,7 +18,7 @@ export async function api(req,env,now=new Date()){
  try{const url=new URL(req.url);if(req.method!=='GET'){const origin=req.headers.get('Origin');if(origin!==url.origin)problem('같은 앱에서 요청해주세요.',403);if(!req.headers.get('Content-Type')?.startsWith('application/json'))problem('JSON 요청만 사용할 수 있어요.',415);if(+(req.headers.get('Content-Length')||0)>2_000_000)problem('요청 크기가 너무 커요.',413)}
  const tvResponse=await tvPublicRoute(req,env,now);if(tvResponse)return tvResponse;
  const setting=await env.DB.prepare('SELECT value FROM gym_settings WHERE key=?').bind('releaseTime').first(),releaseTime=setting?.value||'22:00';
- const m=await user(req,env),isStaff=staff(m),pass=await readMembership(env,m.id),passState=membershipState(pass,kstDate(now),!!await env.DB.prepare('SELECT date FROM gym_attendance WHERE user_id=? AND date=? AND membership_id=?').bind(m.id,kstDate(now),pass?.id||'').first()),memberView=url.searchParams.get('view')==='member',canSeeAll=isStaff&&!memberView;
+ const m=await user(req,env),isStaff=staff(m),pass=await readMembership(env,m.id),passState=membershipAccess(pass,kstDate(now),!!await env.DB.prepare('SELECT date FROM gym_attendance WHERE user_id=? AND date=? AND membership_id=?').bind(m.id,kstDate(now),pass?.id||'').first()),memberView=url.searchParams.get('view')==='member',canSeeAll=isStaff&&!memberView;
  if(url.pathname==='/api/bootstrap'&&req.method==='GET'){
   if(m.status!=='approved')return json({viewer:m,serverNow:now.toISOString(),workouts:{},library:[],members:[]});
   const sql=canSeeAll?'SELECT key,body FROM gym_workouts ORDER BY date':'SELECT key,body FROM gym_workouts WHERE release_at<=? ORDER BY date';const q=env.DB.prepare(sql);const ws=!isStaff&&!passState.active?{results:[]}:await(canSeeAll?q:q.bind(+now)).all();const members=isStaff?(await env.DB.prepare("SELECT m.id,m.name,m.role,m.status,m.created_at,COALESCE(n.note,'') AS note FROM gym_members m LEFT JOIN gym_member_notes n ON n.user_id=m.id ORDER BY m.created_at").all()).results:[];

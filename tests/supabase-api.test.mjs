@@ -269,3 +269,9 @@ test('bootstrap includes only aggregate community views, preserves notice/post n
  const response=await f.request('/api/bootstrap');assert.equal(response.status,200);assert.equal(response.value.posts[0].viewCount,2);assert.equal(response.value.notices[0].viewCount,1);
  assert.ok(!JSON.stringify(response.value).includes(reader));assert.ok(!('communityViews' in response.value));
 });
+
+test('Supabase bootstrap grants date-expiry grace without extending the pass and blocks the second day',async()=>{
+ const f=fixture();f.tables.gym_memberships=[{user_id:MEMBER,id:crypto.randomUUID(),kind:'period',months:1,start_date:'2026-10-01',end_date:'2026-11-01'}];
+ let boot=await f.request('/api/bootstrap');assert.equal(boot.status,200);assert.equal(boot.value.membershipState.active,true);assert.equal(boot.value.membershipState.grace,true);assert.equal(boot.value.membership.end_date,'2026-11-01');assert.ok(Object.keys(boot.value.workouts).length>0);
+ f.tables.gym_memberships[0].end_date='2026-10-31';boot=await f.request('/api/bootstrap');assert.equal(boot.value.membershipState.active,false);assert.deepEqual(boot.value.workouts,{});assert.deepEqual(boot.value.posts,[]);
+});

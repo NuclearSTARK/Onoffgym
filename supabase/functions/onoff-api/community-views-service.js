@@ -1,4 +1,4 @@
-import {membershipState} from '../../../web/membership.js';
+import {membershipAccess} from '../../../web/membership.js';
 import {kstDate} from '../../../web/core.js';
 import {meetupLifecycle} from '../../../web/meetups.js';
 const fail=(message,status)=>{throw Object.assign(Error(message),{status});};
@@ -16,7 +16,7 @@ export function createCommunityViewsService(db,{now=()=>new Date()}={}){
   if(member.role!=='admin'&&member.role!=='coach'){
    const pass=await one('gym_memberships','user_id',member.id),day=kstDate(now());
    const attended=pass?.kind==='visits'&&pass.remaining_visits===0?await result(db.from('gym_attendance').select('date').eq('user_id',member.id).eq('date',day).eq('membership_id',pass.id)):[];
-   if(!membershipState(pass,day,attended.length>0).active)fail('회원권 이용 상태를 확인해주세요.',403);
+   if(!membershipAccess(pass,day,attended.length>0).active)fail('회원권 이용 상태를 확인해주세요.',403);
   }
   if(kind==='post'&&member.role!=='admin'&&item.author_id!==member.id&&item.author_id){
    const author=await one('gym_members','id',item.author_id);

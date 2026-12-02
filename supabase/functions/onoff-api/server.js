@@ -21,7 +21,7 @@ import {DEFAULT_REJECTION_REASON,isRejectedMember} from '../../../web/member-app
 import {MOVEMENTS,DEFAULT_BANNER,KINDS,kstDate,normalizeDate,validateWorkouts,workoutSchedule,youtubeId,validBanner,tvWorkoutDate,workoutDayState,addDays} from '../../../web/core.js';
 import {HOLIDAY_FALLBACK,HOLIDAY_SOURCE,parseHolidayCalendar} from '../../../web/holidays.js';
 import {RM_CATEGORIES,DEFAULT_RM_CATALOGUE,updateRmCatalogue,findRmMovement} from '../../../web/rm-catalogue.js';
-import {membershipState,changeMembership} from '../../../web/membership.js';
+import {membershipAccess,changeMembership} from '../../../web/membership.js';
 import {normalizeTvPreferences} from '../../../web/tv-colors.js';
 import {tvDigest,tvPassword} from '../../../worker/tv-service.js';
 import {createPushService} from './push-service.js';
@@ -78,7 +78,7 @@ export function createHandler(db,{verifyUser,reauthenticate,fetchCalendar=fetch,
    one('gym_memberships','user_id',m.id),rows('gym_attendance',q=>q.eq('user_id',m.id).order('date',{ascending:false}).limit(1000)),
    rows('gym_members',q=>staff?q:q.eq('status','approved')),one('gym_preferences','user_id',m.id),calendar(),rows('gym_notices',q=>q.order('pinned',{ascending:false}).order('created_at',{ascending:false}).limit(200)),setting('rmCatalogue',DEFAULT_RM_CATALOGUE),library(),points.snapshot(m)
   ]);
-  const access=membershipState(pass,day,att.some(a=>a.date===day&&a.membership_id===pass?.id)),canRead=staff||m.role==='coach'||access.active;
+  const access=membershipAccess(pass,day,att.some(a=>a.date===day&&a.membership_id===pass?.id)),canRead=staff||m.role==='coach'||access.active;
   const ws=canRead?await rows('gym_workouts',q=>{q=q.or(`date.gte.${addDays(day,-30)},date.eq.${viewDate}`);return (all?q:q.lte('release_at',now().toISOString())).order('date',{ascending:false}).limit(1000);}):[];
   if(canRead&&!ws.some(w=>w.date===viewDate)){const selected=await rows('gym_workouts',q=>{q=q.eq('date',viewDate);return all?q:q.lte('release_at',now().toISOString());});ws.push(...selected);}
   const [ownRecords,selectedRecords,rms,posts,comments,joins,notes,passes,events,attAll]=await Promise.all([

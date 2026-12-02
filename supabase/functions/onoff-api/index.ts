@@ -262,6 +262,13 @@ function membershipState(pass, today, attendedToday = false) {
   const soon = days !== null && days <= 7 || pass.kind === "visits" && pass.remaining_visits <= 3;
   return { status: "active", label: soon ? "\uB9CC\uB8CC \uC608\uC815" : "\uC774\uC6A9 \uC911", active: true, soon, days };
 }
+var MEMBERSHIP_ACCESS_GRACE_DAYS = 1;
+function membershipAccess(pass, today, attendedToday = false) {
+  const state = membershipState(pass, today, attendedToday);
+  if (state.active || state.status !== "expired" || !pass?.end_date) return state;
+  const elapsed = memberDays(pass.end_date, today), visitsAvailable = pass.kind !== "visits" || pass.remaining_visits > 0 || pass.remaining_visits === 0 && attendedToday;
+  return elapsed >= 1 && elapsed <= MEMBERSHIP_ACCESS_GRACE_DAYS && visitsAvailable ? { ...state, active: true, grace: true } : state;
+}
 function changeMembership(old, b, today) {
   let p = old ? { ...old } : null;
   const action = b.action;
@@ -341,7 +348,7 @@ function createCommunityViewsService(db2, { now = () => /* @__PURE__ */ new Date
     if (member.role !== "admin" && member.role !== "coach") {
       const pass = await one("gym_memberships", "user_id", member.id), day = kstDate(now());
       const attended = pass?.kind === "visits" && pass.remaining_visits === 0 ? await result(db2.from("gym_attendance").select("date").eq("user_id", member.id).eq("date", day).eq("membership_id", pass.id)) : [];
-      if (!membershipState(pass, day, attended.length > 0).active) fail("\uD68C\uC6D0\uAD8C \uC774\uC6A9 \uC0C1\uD0DC\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.", 403);
+      if (!membershipAccess(pass, day, attended.length > 0).active) fail("\uD68C\uC6D0\uAD8C \uC774\uC6A9 \uC0C1\uD0DC\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.", 403);
     }
     if (kind === "post" && member.role !== "admin" && item.author_id !== member.id && item.author_id) {
       const author = await one("gym_members", "id", item.author_id);
@@ -783,7 +790,7 @@ function participationAccess({ viewer, author, post, pass, today, attendedToday 
   if (viewer.disclosure_consent === false) return deny("sharing_required", "\uCC38\uC5EC\uC790 \uC774\uB984 \uACF5\uAC1C\uB97C \uC704\uD574 \uAC1C\uC778\uC124\uC815\uC5D0\uC11C \uD68C\uC6D0 \uAC04 \uACF5\uAC1C \uB3D9\uC758\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.", "privacy-settings");
   if (!author || author.status !== "approved") return deny("author_unavailable", "\uC791\uC131\uC790 \uACC4\uC815 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uB294 \uB3D9\uC548\uC5D0\uB294 \uC0C8\uB85C \uCC38\uC5EC\uD560 \uC218 \uC5C6\uC5B4\uC694.");
   if (author.disclosure_consent === false) return deny(author.privacy_version === "email-signup-v1" ? "author_review" : "post_private", author.privacy_version === "email-signup-v1" ? "\uC791\uC131\uC790\uAC00 \uC0C8 \uAC1C\uC778\uC815\uBCF4 \uC548\uB0B4\uB97C \uD655\uC778\uD558\uBA74 \uCC38\uC5EC\uD560 \uC218 \uC788\uC5B4\uC694." : "\uC791\uC131\uC790\uAC00 \uACF5\uAC1C\uB97C \uC911\uB2E8\uD55C \uAC8C\uC2DC\uAE00\uC5D0\uB294 \uC0C8\uB85C \uCC38\uC5EC\uD560 \uC218 \uC5C6\uC5B4\uC694.");
-  const access = membershipState(pass, today, attendedToday);
+  const access = membershipAccess(pass, today, attendedToday);
   if (viewer.role !== "admin" && !access.active) return deny("membership_required", access.status === "paused" ? "\uD734\uD68C \uC911\uC5D0\uB294 \uC0C8\uB85C \uCC38\uC5EC\uD560 \uC218 \uC5C6\uC5B4\uC694. \uAE30\uC874 \uCC38\uC5EC\uB294 \uCDE8\uC18C\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4." : access.status === "scheduled" ? "\uD68C\uC6D0\uAD8C \uC774\uC6A9 \uC2DC\uC791\uC77C\uBD80\uD130 \uCC38\uC5EC\uD560 \uC218 \uC788\uC5B4\uC694." : "\uD68C\uC6D0\uAD8C \uAE30\uAC04 \uB610\uB294 \uB0A8\uC740 \uD69F\uC218\uB97C \uC6B4\uC601\uC790\uC5D0\uAC8C \uD655\uC778\uD574\uC8FC\uC138\uC694.");
   return { allowed: true, code: "allowed", message: "", action: "" };
 }
@@ -1517,7 +1524,7 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       library(),
       points.snapshot(m)
     ]);
-    const access = membershipState(pass, day, att.some((a) => a.date === day && a.membership_id === pass?.id)), canRead = staff || m.role === "coach" || access.active;
+    const access = membershipAccess(pass, day, att.some((a) => a.date === day && a.membership_id === pass?.id)), canRead = staff || m.role === "coach" || access.active;
     const ws = canRead ? await rows("gym_workouts", (q) => {
       q = q.or(`date.gte.${addDays(day, -30)},date.eq.${viewDate}`);
       return (all ? q : q.lte("release_at", now().toISOString())).order("date", { ascending: false }).limit(1e3);

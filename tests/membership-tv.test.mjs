@@ -41,7 +41,8 @@ test('expired or paused passes hide workouts; old attendance cannot refund a new
  await call('owner','/api/attendance/cancel',{id:'member',date:'2026-11-02',reason:'이전 회원권의 출석 취소'});
  assert.equal((await call('member','/api/bootstrap')).data.membership.remaining_visits,20);
  await call('owner','/api/membership',{id:'member',action:'adjust',endDate:'2026-11-02',remaining:20,reason:'유효기간 지정'});
- assert.deepEqual((await call('member','/api/bootstrap',undefined,new Date('2026-11-03T01:00:00Z'))).data.workouts,{});
+ assert.ok(Object.keys((await call('member','/api/bootstrap',undefined,new Date('2026-11-03T01:00:00Z'))).data.workouts).length>0);
+ assert.deepEqual((await call('member','/api/bootstrap',undefined,new Date('2026-11-04T01:00:00Z'))).data.workouts,{});
 });
 test('staff-only distinguishing notes do not appear in ordinary member bootstrap',async()=>{
  const {call}=await setup();assert.equal((await call('coach','/api/member-note',{id:'member',note:'오전 방문'})).status,403);
@@ -123,4 +124,12 @@ test('TV status uses acknowledged display data, enforces roles and expires onlin
  await call('','/api/tv/heartbeat',{displayDate:'2026-11-02',preferences},new Date(+now+92000),{Cookie:cookie});
  status=(await call('owner','/api/tv/status',undefined,new Date(+now+92000))).data;assert.equal(status.devices[0].id,id);assert.equal(status.devices[0].online,true);
  await call('','/api/tv/logout',{},now,{Cookie:cookie});assert.deepEqual((await call('owner','/api/tv/status')).data.devices,[]);
+});
+
+test('grace-day attendance debits a dated visit pass once and still blocks the following day',async()=>{
+ const {call}=await setup(),grace=new Date('2026-11-03T01:00:00Z'),blocked=new Date('2026-11-04T01:00:00Z');
+ await call('owner','/api/membership',{id:'member',action:'register',kind:'visits',visits:1,startDate:'2026-11-02',endDate:'2026-11-02'});
+ assert.equal((await call('member','/api/attendance',{},grace)).status,200);assert.equal((await call('member','/api/attendance',{},grace)).status,200);
+ const boot=(await call('member','/api/bootstrap',undefined,grace)).data;assert.equal(boot.membership.end_date,'2026-11-02');assert.equal(boot.membership.remaining_visits,0);assert.equal(boot.membershipState.active,true);
+ assert.equal((await call('member','/api/attendance',{},blocked)).status,403);
 });

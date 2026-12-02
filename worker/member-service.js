@@ -1,5 +1,5 @@
-import {changeMembership,membershipState} from '../web/membership.js';
-import {kstDate} from '../web/core.js';
+import {changeMembership,membershipAccess} from '../web/membership.js';
+import {kstDate,addDays} from '../web/core.js';
 export async function readMembership(env,id){return env.DB.prepare('SELECT * FROM gym_memberships WHERE user_id=?').bind(id).first();}
 export async function memberPassAction(env,actor,b,now){
   if(actor.role!=='admin'||actor.status!=='approved')throw Object.assign(Error('운영자만 회원권을 관리할 수 있어요.'),{status:403});
@@ -23,12 +23,12 @@ export async function memberCheckIn(env,member,now){
   const day=kstDate(now),id=member.id;
   if(await env.DB.prepare('SELECT date FROM gym_attendance WHERE user_id=? AND date=?').bind(id,day).first())return{ok:true,date:day,already:true};
   const pass=await readMembership(env,id),isStaff=member.role==='admin';
-  if(pass&&!membershipState(pass,day).active&&!isStaff)throw Object.assign(Error('회원권 기간·잔여횟수 또는 휴회 상태를 확인해주세요.'),{status:403});
-  if(!pass||isStaff&&(!membershipState(pass,day).active)){
+  if(pass&&!membershipAccess(pass,day).active&&!isStaff)throw Object.assign(Error('회원권 기간·잔여횟수 또는 휴회 상태를 확인해주세요.'),{status:403});
+  if(!pass||isStaff&&(!membershipAccess(pass,day).active)){
     await env.DB.prepare('INSERT OR IGNORE INTO gym_attendance (user_id,date,created_at,pass_debited) VALUES (?,?,?,-1)').bind(id,day,now.toISOString()).run();return{ok:true,date:day};
   }
   await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO gym_attendance (user_id,date,created_at,pass_debited,membership_id) SELECT ?,?,?,CASE WHEN kind='visits' THEN 0 ELSE -1 END,id FROM gym_memberships WHERE user_id=? AND id=? AND paused_at IS NULL AND start_date<=? AND (end_date IS NULL OR end_date>=?) AND (kind='period' OR remaining_visits>0)").bind(id,day,now.toISOString(),id,pass.id,day,day),
+    env.DB.prepare("INSERT OR IGNORE INTO gym_attendance (user_id,date,created_at,pass_debited,membership_id) SELECT ?,?,?,CASE WHEN kind='visits' THEN 0 ELSE -1 END,id FROM gym_memberships WHERE user_id=? AND id=? AND paused_at IS NULL AND start_date<=? AND (end_date IS NULL OR end_date>=?) AND (kind='period' OR remaining_visits>0)").bind(id,day,now.toISOString(),id,pass.id,day,addDays(day,-1)),
     env.DB.prepare("UPDATE gym_memberships SET remaining_visits=remaining_visits-1,revision=revision+1 WHERE user_id=? AND kind='visits' AND remaining_visits>0 AND EXISTS(SELECT 1 FROM gym_attendance a WHERE a.user_id=? AND a.date=? AND a.membership_id=gym_memberships.id AND a.pass_debited=0)").bind(id,id,day),
     env.DB.prepare('UPDATE gym_attendance SET pass_debited=1 WHERE user_id=? AND date=? AND pass_debited=0').bind(id,day)
   ]);

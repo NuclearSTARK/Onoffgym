@@ -16,6 +16,14 @@ export function membershipState(pass,today,attendedToday=false){
   const soon=days!==null&&days<=7||pass.kind==='visits'&&pass.remaining_visits<=3;
   return{status:'active',label:soon?'만료 예정':'이용 중',active:true,soon,days};
 }
+// The displayed expiry date stays unchanged; access ends at KST midnight two days later.
+export const MEMBERSHIP_ACCESS_GRACE_DAYS=1;
+export function membershipAccess(pass,today,attendedToday=false){
+ const state=membershipState(pass,today,attendedToday);
+ if(state.active||state.status!=='expired'||!pass?.end_date)return state;
+ const elapsed=memberDays(pass.end_date,today),visitsAvailable=pass.kind!=='visits'||pass.remaining_visits>0||pass.remaining_visits===0&&attendedToday;
+ return elapsed>=1&&elapsed<=MEMBERSHIP_ACCESS_GRACE_DAYS&&visitsAvailable?{...state,active:true,grace:true}:state;
+}
 export function membershipTitle(pass){return !pass?'회원권 미등록':pass.kind==='visits'?'횟수권':pass.months===12?'1년권':pass.months+'개월권';}
 export function changeMembership(old,b,today){
   let p=old?{...old}:null;const action=b.action;

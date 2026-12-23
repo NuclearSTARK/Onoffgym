@@ -4,13 +4,14 @@ fixture=pathlib.Path(__file__).with_name('member-events.py')
 exec(compile(fixture.read_text().split('\nasync def main():')[0],str(fixture),'exec'))
 notice_id='40000000-0000-4000-8000-000000000001'
 row={'id':notice_id,'title':'검증 공지','body':'공지 본문','category':'공지사항','serverNotice':True,'author':'검증 운영자','author_id':ADMIN,'date':'2026-12-23','created_at':'2026-12-23T01:00:00Z','pinned':True,'comments':[],'joined':[],'viewCount':12}
+viewer_role='admin'
 visible=False;save_calls=[];comment_calls=[];boot_calls=0;fail_save_once=False;lose_comment_once=False
 async def backend(route):
  global boot_calls,fail_save_once,lose_comment_once
  u=urlparse(route.request.url);body=route.request.post_data_json if route.request.method=='POST' else None
  if u.path.endswith('/api/bootstrap'):
   boot_calls+=1
-  data={'viewer':dict(members[0],email='notices@example.invalid'),'members':members,'workouts':{},'records':[],'rms':[],'posts':[],'notices':[dict(row)] if visible else [],'library':[],'preferences':{'pushOnboardingSeen':True},'membership':None,'attendance':[],'push':{},'releaseTime':'22:00','revision':'fixed-revision','serverNow':'2026-12-23T13:00:00Z','calendar':{'dates':{}},'privacyReviewRequired':False}
+  data={'viewer':dict(members[0],email='notices@example.invalid',role=viewer_role,coach_permissions=['notices']),'members':members,'workouts':{},'records':[],'rms':[],'posts':[],'notices':[dict(row)] if visible else [],'library':[],'preferences':{'pushOnboardingSeen':True},'membership':None,'attendance':[],'push':{},'releaseTime':'22:00','revision':'fixed-revision','serverNow':'2026-12-23T13:00:00Z','calendar':{'dates':{}},'privacyReviewRequired':False}
  elif u.path.endswith('/api/revision'):data={'revision':'fixed-revision','serverNow':'2026-12-23T13:00:00Z'}
  elif u.path.endswith('/api/community/read'):data={'ok':True,'viewCount':12}
  elif u.path.endswith('/api/notices'):
@@ -32,7 +33,7 @@ async def push_open(page):
 async def close_modal(page):
  await page.locator('#modal .modal-close').click();await page.wait_for_function('()=>!document.querySelector("#modal").open')
 async def main():
- global visible,fail_save_once,lose_comment_once
+ global visible,fail_save_once,lose_comment_once,viewer_role
  async with async_playwright() as p:
   browser=await p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
   context,page=await setup(browser,ADMIN);await context.route('https://approval-test.invalid/**',backend)
@@ -70,6 +71,10 @@ async def main():
     assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(theme,width)
   pathlib.Path('/workspace/scratch/notices').mkdir(exist_ok=True)
   await page.set_viewport_size({'width':390,'height':844});await page.screenshot(path='/workspace/scratch/notices/comments-mobile.png')
+  await close_modal(page);viewer_role='coach';await page.reload();await page.wait_for_selector('.post-card');await page.locator('[data-action=new-post]').click()
+  push=page.locator('#post-form [name=sendPush]');assert await push.is_disabled();assert not await push.is_visible()
+  await page.locator('#post-category').select_option('자유글');await page.locator('#post-category').select_option('공지사항')
+  assert await push.is_disabled();assert not await push.is_visible()
   assert not errors,errors
   await context.close();await browser.close()
  server.shutdown();print('PASS: warm/cold notice links, forced refresh, edit+push acknowledgement, failed save retry ID, comments with lost response retry, XSS, view counts, 3 themes x 3 widths; fake API only.')

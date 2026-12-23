@@ -2,7 +2,18 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
 
 // web/course-programs.js
+var SPECIAL_CLASS_DAYS = {
+  "2026-12-24": [
+    { time: "09:30", end: "10:30", type: "WOD" },
+    { time: "19:10", end: "20:10", type: "WOD" }
+  ]
+};
+var specialClassSchedule = (date) => Object.hasOwn(SPECIAL_CLASS_DAYS, date) ? SPECIAL_CLASS_DAYS[date].map((slot) => ({ ...slot })) : null;
 var isSaturday = (date) => /^\d{4}-\d{2}-\d{2}$/.test(date || "") && (/* @__PURE__ */ new Date(date + "T12:00:00+09:00")).getUTCDay() === 6;
+var programsForDate = (date) => {
+  const special = specialClassSchedule(date);
+  return special ? [...new Set(special.map((slot) => slot.type))] : [3, 6].includes((/* @__PURE__ */ new Date(date + "T12:00:00+09:00")).getUTCDay()) ? ["WOD"] : ["B/T", "WOD"];
+};
 var canonicalProgram = (program, date) => isSaturday(date) && String(program).trim().toUpperCase() === "SPECIAL WORKOUT" ? "WOD" : String(program || "").trim().toUpperCase();
 
 // web/record-schema.js
@@ -116,6 +127,8 @@ function workoutDayState(date, holidays = {}) {
   return holidays[date] ? "holiday" : day === 0 ? "rest" : day === 6 ? "open-gym" : "class";
 }
 function workoutSchedule(date, workouts = {}, holidays = {}) {
+  const exception = specialClassSchedule(date);
+  if (exception) return exception;
   const day = (/* @__PURE__ */ new Date(date + "T12:00:00+09:00")).getUTCDay();
   const end = (time) => {
     const [h, m] = time.split(":").map(Number);
@@ -166,6 +179,7 @@ function normalizeRows(rows, library = MOVEMENTS, holidays = {}) {
       const day = (/* @__PURE__ */ new Date(date + "T12:00:00+09:00")).getUTCDay();
       if (isSaturday(date) && program === "B/T") issues.push("\uD1A0\uC694\uC77C\uC5D0\uB294 Special Workout\uB9CC \uB4F1\uB85D\uD560 \uC218 \uC788\uC5B4\uC694.");
       if (day === 3 && program === "B/T") issues.push("\uC218\uC694\uC77C\uC5D0\uB294 WOD\uB9CC \uB4F1\uB85D\uD560 \uC218 \uC788\uC5B4\uC694.");
+      if (specialClassSchedule(date) && !programsForDate(date).includes(program)) issues.push("\uD574\uB2F9 \uB0A0\uC9DC\uC5D0\uB294 WOD\uB9CC \uB4F1\uB85D\uD560 \uC218 \uC788\uC5B4\uC694.");
     }
     if (!sm) issues.push("\uAD6C\uAC04\uC740 S1\uBD80\uD130 S99\uAE4C\uC9C0 \uC785\uB825\uD574\uC8FC\uC138\uC694.");
     if (!title || title.length > 100) issues.push("\uC81C\uBAA9\uC740 1~100\uC790\uB85C \uC785\uB825\uD574\uC8FC\uC138\uC694.");

@@ -1536,7 +1536,7 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       });
       ws.push(...selected);
     }
-    const [ownRecords, selectedRecords, rms, posts, comments, joins, notes, passes, events, attAll] = await Promise.all([
+    const [ownRecords, selectedRecords, rms, posts, comments, joins, notes, passes, events, attAll, noticeComments] = await Promise.all([
       rows("gym_records", (q) => q.eq("user_id", m.id).order("date", { ascending: false }).limit(1e3)),
       canRead ? rows("gym_records", (q) => q.eq("date", viewDate).limit(1e3)) : [],
       rows("gym_rms", (q) => q.eq("user_id", m.id).order("body->>date", { ascending: false }).limit(1e3)),
@@ -1546,7 +1546,8 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       staff ? rows("gym_member_notes") : [],
       staff ? rows("gym_memberships") : [],
       staff ? rows("gym_membership_events", (q) => q.order("created_at", { ascending: false }).limit(500)) : [],
-      staff ? rows("gym_attendance", (q) => q.order("date", { ascending: false }).limit(2e3)) : []
+      staff ? rows("gym_attendance", (q) => q.order("date", { ascending: false }).limit(2e3)) : [],
+      canRead ? rows("gym_notice_comments", (q) => q.order("created_at").limit(1e3)) : []
     ]);
     if (canRead) {
       const extras = await rows("gym_posts", (q) => q.eq("banner_pinned", true).eq("category", "\uC6B4\uB3D9 \uBC88\uAC1C").order("starts_at").limit(100));
@@ -1560,6 +1561,10 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
         const author = memberRows.find((m2) => m2.id === p.author_id);
         return !meetupLifecycle(p, now()).expired && (staff || author?.disclosure_consent !== false || p.author_id === m.id);
       }));
+    }
+    if (canRead && uuid5(url.searchParams.get("notice")) && !noticeRows.some((n) => n.id === url.searchParams.get("notice"))) {
+      const linked = await one("gym_notices", "id", url.searchParams.get("notice"));
+      if (linked) noticeRows.push(linked);
     }
     const viewCounts = canRead ? await communityViews.counts(m, posts.map((p) => p.id), noticeRows.map((n) => n.id)) : {};
     const pointBalances = staff ? await rows("gym_point_accounts") : [];
@@ -1607,7 +1612,7 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       members: staff ? memberRows.map((x) => ({ ...x, pointBalance: Number(pointBalances.find((a) => a.user_id === x.id)?.balance || 0), avatarEmoji: avatars.get(x.id) || avatarEmoji(), note: notes.find((n) => n.user_id === x.id)?.note || "" })) : [],
       workouts: Object.fromEntries(ws.map((w) => [w.key, w.body])),
       publishedDates: [...new Set(ws.filter((w) => Date.parse(w.release_at) <= +now()).map((w) => w.date))],
-      notices: canRead ? noticeRows.map((n) => ({ ...n, viewCount: viewCounts["notice:" + n.id] || 0, category: "\uACF5\uC9C0\uC0AC\uD56D", author: names.get(n.author_id) || "\uC6B4\uC601\uC790", serverNotice: true, date: kstDate(new Date(n.created_at)), comments: [], joined: [] })) : [],
+      notices: canRead ? noticeRows.map((n) => ({ ...n, viewCount: viewCounts["notice:" + n.id] || 0, category: "\uACF5\uC9C0\uC0AC\uD56D", author: names.get(n.author_id) || "\uC6B4\uC601\uC790", serverNotice: true, date: kstDate(new Date(n.created_at)), comments: noticeComments.filter((c) => c.notice_id === n.id && (c.author_id === m.id || memberRows.some((x) => x.id === c.author_id && x.status === "approved" && x.disclosure_consent === true))).map((c) => ({ ...c, authorId: c.author_id, author: names.get(c.author_id) || "\uD68C\uC6D0" })), joined: [] })) : [],
       records: records.filter((r) => staff || r.user_id === m.id || memberRows.find((x) => x.id === r.user_id)?.disclosure_consent !== false).map((r) => ({ ...r.body, id: r.id, memberId: r.user_id, name: names.get(r.user_id) || "\uD68C\uC6D0", avatarEmoji: avatars.get(r.user_id) || avatarEmoji(), rank: rank.get(r.user_id) !== false && rankingOwners.has(r.user_id) })),
       photos: canRead ? await media.list(viewDate, posts.map((p) => p.id), noticeRows.map((n) => n.id), m) : [],
       rms: rms.map((r) => ({ ...r.body, id: r.id, memberId: r.user_id })),
@@ -1772,6 +1777,10 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       const body = { id: existing?.id || crypto.randomUUID(), memberId: m.id, movementId: mov.id, movement: mov.name, lbs: b.lbs, date: b.date };
       if (existing?.source) body.source = existing.source;
       return commit(m.id, existing ? "rm-update" : "rm", body);
+    }
+    if (path === "/api/notices/comment") {
+      if (!uuid5(b.id) || !uuid5(b.requestId)) bad("\uB313\uAE00 \uC694\uCCAD\uC744 \uD655\uC778\uD574\uC8FC\uC138\uC694.");
+      return result(db2.rpc("onoff_notice_comment", { actor: m.id, p: { id: b.id, requestId: b.requestId, text: text(b.text, 1, 300, "\uB313\uAE00") } }));
     }
     if (path === "/api/community/read") {
       if (!uuid5(b.id) || !["post", "notice"].includes(b.kind)) bad("\uC77D\uC740 \uAC8C\uC2DC\uAE00\uC744 \uD655\uC778\uD574\uC8FC\uC138\uC694.");
@@ -1982,21 +1991,18 @@ function createHandler(db2, { verifyUser, reauthenticate, fetchCalendar = fetch,
       return result(db2.rpc("onoff_video_save", { actor: m.id, p: { originalName, name, videoId, categoryId, notes: text(b.notes, 0, 1e3, "\uC124\uBA85") } }));
     }
     if (path === "/api/notices") {
-      if (b.id && !uuid5(b.id)) bad("\uACF5\uC9C0\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.");
+      if (b.id && !uuid5(b.id) || b.requestId && !uuid5(b.requestId)) bad("\uACF5\uC9C0\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.");
       if (b.action === "delete") {
         const value = await commit(m.id, "notices", { action: "delete", id: b.id });
         await media.cleanup();
         return value;
       }
-      if (typeof b.pinned !== "boolean") bad("\uC0C1\uB2E8 \uACE0\uC815 \uC5EC\uBD80\uB97C \uD655\uC778\uD574\uC8FC\uC138\uC694.");
+      if (typeof b.pinned !== "boolean" || "sendPush" in b && typeof b.sendPush !== "boolean") bad("\uACF5\uC9C0 \uC124\uC815\uC744 \uD655\uC778\uD574\uC8FC\uC138\uC694.");
       if (b.sendPush === true) permit(m, "push");
-      const notice = { id: b.id || crypto.randomUUID(), title: text(b.title, 1, 100, "\uC81C\uBAA9"), body: text(b.body, 1, 5e3, "\uB0B4\uC6A9"), pinned: b.pinned };
-      await result(db2.rpc("onoff_save_notice_photos", { actor: m.id, p: { ...notice, photoIds: b.photoIds || [] } }));
-      if (b.sendPush === true) {
-        permit(m, "push");
-        await push.enqueue({ id: "notice:" + notice.id + ":" + crypto.randomUUID(), kind: "notices", payload: { title: notice.title, body: notice.body.slice(0, 140), url: "/Onoffgym/#community", tag: "notice:" + notice.id } });
-      }
-      return { ok: true };
+      const photoIds = b.photoIds || [];
+      if (!Array.isArray(photoIds) || photoIds.length > 3 || photoIds.some((id2) => !uuid5(id2)) || new Set(photoIds).size !== photoIds.length) bad("\uCCA8\uBD80 \uC0AC\uC9C4\uC744 \uD655\uC778\uD574\uC8FC\uC138\uC694.");
+      const notice = { id: b.id || crypto.randomUUID(), title: text(b.title, 1, 100, "\uC81C\uBAA9"), body: text(b.body, 1, 5e3, "\uB0B4\uC6A9"), pinned: b.pinned, sendPush: b.sendPush === true, requestId: b.requestId || crypto.randomUUID(), photoIds };
+      return result(db2.rpc("onoff_save_notice_photos", { actor: m.id, p: notice }));
     }
     if (path === "/api/holidays/sync") return { ok: true, calendar: await calendar(true) };
     bad("\uC694\uCCAD\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC5B4\uC694.", 404);

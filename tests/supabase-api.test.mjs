@@ -275,3 +275,25 @@ test('Supabase bootstrap grants date-expiry grace without extending the pass and
  let boot=await f.request('/api/bootstrap');assert.equal(boot.status,200);assert.equal(boot.value.membershipState.active,true);assert.equal(boot.value.membershipState.grace,true);assert.equal(boot.value.membership.end_date,'2026-11-01');assert.ok(Object.keys(boot.value.workouts).length>0);
  f.tables.gym_memberships[0].end_date='2026-10-31';boot=await f.request('/api/bootstrap');assert.equal(boot.value.membershipState.active,false);assert.deepEqual(boot.value.workouts,{});assert.deepEqual(boot.value.posts,[]);
 });
+
+test('notice saves include one idempotent push reservation in the same RPC and report its outcome',async()=>{
+ const f=fixture({role:'admin'}),calls=[],id=crypto.randomUUID(),requestId=crypto.randomUUID();
+ f.db.rpc=async(name,args)=>{calls.push({name,args});return {data:{ok:true,id:args.p.id,pushQueued:args.p.sendPush},error:null};};
+ const saved=await f.request('/api/notices',{body:{id,requestId,title:'재발송 공지',body:'수정한 내용',pinned:true,sendPush:true,photoIds:[]}});
+ assert.equal(saved.status,200);assert.equal(saved.value.pushQueued,true);assert.equal(calls.length,1);assert.equal(calls[0].name,'onoff_save_notice_photos');assert.equal(calls[0].args.p.requestId,requestId);assert.equal(calls[0].args.p.sendPush,true);assert.equal(calls[0].args.actor,MEMBER);
+ assert.equal((await fixture().request('/api/notices',{body:{id,title:'공지',body:'내용',pinned:true,sendPush:true}})).status,403);
+ for(const changes of [{sendPush:'true'},{requestId:'bad'},{photoIds:[id,id]},{photoIds:['bad']}])assert.equal((await f.request('/api/notices',{body:{id,title:'공지',body:'내용',pinned:true,...changes}})).status,400);
+});
+test('notice comments validate their target and retry ID and use only the verified author',async()=>{
+ const f=fixture(),calls=[],id=crypto.randomUUID(),requestId=crypto.randomUUID();
+ f.db.rpc=async(name,args)=>{calls.push({name,args});return {data:{ok:true,comments:[{id:requestId,authorId:MEMBER,text:args.p.text}]},error:null};};
+ const added=await f.request('/api/notices/comment',{body:{id,requestId,text:'  확인했습니다!  ',authorId:ADMIN}});
+ assert.equal(added.status,200);assert.equal(calls[0].name,'onoff_notice_comment');assert.equal(calls[0].args.actor,MEMBER);assert.equal(calls[0].args.p.text,'확인했습니다!');assert.equal(calls[0].args.p.authorId,undefined);
+ for(const body of [{id,requestId,text:' '},{id,requestId,text:'a'.repeat(301)},{id,requestId:'bad',text:'확인'},{id:'bad',requestId,text:'확인'}])assert.equal((await f.request('/api/notices/comment',{body})).status,400);
+ assert.equal((await fixture({status:'pending'}).request('/api/notices/comment',{body:{id,requestId,text:'확인'}})).status,403);
+});
+test('linked notices outside the first page load with comments, without exposing non-consenting authors',async()=>{
+ const f=fixture(),notice=crypto.randomUUID(),old=crypto.randomUUID();f.tables.gym_notices=Array.from({length:200},()=>({id:crypto.randomUUID(),title:'목록',body:'본문',created_at:'2026-11-01T00:00:00Z'}));f.tables.gym_notices.push({id:notice,title:'이전 공지',body:'본문',created_at:'2026-10-01T00:00:00Z'});
+ f.tables.gym_members[0].disclosure_consent=true;f.tables.gym_notice_comments=[{id:old,notice_id:notice,author_id:MEMBER,text:'과거 댓글'},{id:crypto.randomUUID(),notice_id:notice,author_id:ADMIN,text:'비공개 댓글'}];f.tables.gym_members[1].disclosure_consent=false;
+ const boot=await f.request('/api/bootstrap?notice='+notice);assert.equal(boot.status,200);const row=boot.value.notices.find(n=>n.id===notice);assert.ok(row);assert.deepEqual(row.comments.map(c=>c.id),[old]);assert.ok(!JSON.stringify(row).includes('비공개 댓글'));
+});

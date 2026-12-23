@@ -81,14 +81,15 @@ export function createHandler(db,{verifyUser,reauthenticate,fetchCalendar=fetch,
   const access=membershipAccess(pass,day,att.some(a=>a.date===day&&a.membership_id===pass?.id)),canRead=staff||m.role==='coach'||access.active;
   const ws=canRead?await rows('gym_workouts',q=>{q=q.or(`date.gte.${addDays(day,-30)},date.eq.${viewDate}`);return (all?q:q.lte('release_at',now().toISOString())).order('date',{ascending:false}).limit(1000);}):[];
   if(canRead&&!ws.some(w=>w.date===viewDate)){const selected=await rows('gym_workouts',q=>{q=q.eq('date',viewDate);return all?q:q.lte('release_at',now().toISOString());});ws.push(...selected);}
-  const [ownRecords,selectedRecords,rms,posts,comments,joins,notes,passes,events,attAll]=await Promise.all([
+  const [ownRecords,selectedRecords,rms,posts,comments,joins,notes,passes,events,attAll,noticeComments]=await Promise.all([
    rows('gym_records',q=>q.eq('user_id',m.id).order('date',{ascending:false}).limit(1000)),
    canRead?rows('gym_records',q=>q.eq('date',viewDate).limit(1000)):[],
    rows('gym_rms',q=>q.eq('user_id',m.id).order('body->>date',{ascending:false}).limit(1000)),canRead?rows('gym_posts',q=>q.order('created_at',{ascending:false}).limit(200)):[],
    canRead?rows('gym_comments',q=>q.order('created_at').limit(1000)):[],canRead?rows('gym_post_joins',q=>q.limit(1000)):[],
-   staff?rows('gym_member_notes'):[],staff?rows('gym_memberships'):[],staff?rows('gym_membership_events',q=>q.order('created_at',{ascending:false}).limit(500)):[],staff?rows('gym_attendance',q=>q.order('date',{ascending:false}).limit(2000)):[]
+   staff?rows('gym_member_notes'):[],staff?rows('gym_memberships'):[],staff?rows('gym_membership_events',q=>q.order('created_at',{ascending:false}).limit(500)):[],staff?rows('gym_attendance',q=>q.order('date',{ascending:false}).limit(2000)):[],canRead?rows('gym_notice_comments',q=>q.order('created_at').limit(1000)):[]
   ]);
   if(canRead){const extras=await rows('gym_posts',q=>q.eq('banner_pinned',true).eq('category','운동 번개').order('starts_at').limit(100));const linked=url.searchParams.get('post');if(uuid(linked)){const post=await one('gym_posts','id',linked);if(post)extras.push(post);}const merged=[...new Map([...posts,...extras].map(p=>[p.id,p])).values()];posts.splice(0,posts.length,...merged.filter(p=>{const author=memberRows.find(m=>m.id===p.author_id);return !meetupLifecycle(p,now()).expired&&(staff||author?.disclosure_consent!==false||p.author_id===m.id);}));}
+  if(canRead&&uuid(url.searchParams.get('notice'))&&!noticeRows.some(n=>n.id===url.searchParams.get('notice'))){const linked=await one('gym_notices','id',url.searchParams.get('notice'));if(linked)noticeRows.push(linked);}
   const viewCounts=canRead?await communityViews.counts(m,posts.map(p=>p.id),noticeRows.map(n=>n.id)):{};
   const pointBalances=staff?await rows('gym_point_accounts'):[];
   const rankingOwners=new Set(memberRows.filter(x=>x.status==='approved'&&x.disclosure_consent===true).map(x=>x.id));
@@ -105,7 +106,7 @@ export function createHandler(db,{verifyUser,reauthenticate,fetchCalendar=fetch,
    recordMembers:hasPermission(m,'records.create')||hasPermission(m,'records.update')?memberRows.filter(x=>x.status==='approved').map(x=>({id:x.id,name:x.name,status:x.status})):[],
    members:staff?memberRows.map(x=>({...x,pointBalance:Number(pointBalances.find(a=>a.user_id===x.id)?.balance||0),avatarEmoji:avatars.get(x.id)||avatarEmoji(),note:notes.find(n=>n.user_id===x.id)?.note||''})):[],
    workouts:Object.fromEntries(ws.map(w=>[w.key,w.body])),publishedDates:[...new Set(ws.filter(w=>Date.parse(w.release_at)<=+now()).map(w=>w.date))],
-   notices:canRead?noticeRows.map(n=>({...n,viewCount:viewCounts['notice:'+n.id]||0,category:'공지사항',author:names.get(n.author_id)||'운영자',serverNotice:true,date:kstDate(new Date(n.created_at)),comments:[],joined:[]})):[],
+   notices:canRead?noticeRows.map(n=>({...n,viewCount:viewCounts['notice:'+n.id]||0,category:'공지사항',author:names.get(n.author_id)||'운영자',serverNotice:true,date:kstDate(new Date(n.created_at)),comments:noticeComments.filter(c=>c.notice_id===n.id&&(c.author_id===m.id||memberRows.some(x=>x.id===c.author_id&&x.status==='approved'&&x.disclosure_consent===true))).map(c=>({...c,authorId:c.author_id,author:names.get(c.author_id)||'회원'})),joined:[]})):[],
    records:records.filter(r=>staff||r.user_id===m.id||memberRows.find(x=>x.id===r.user_id)?.disclosure_consent!==false).map(r=>({...r.body,id:r.id,memberId:r.user_id,name:names.get(r.user_id)||'회원',avatarEmoji:avatars.get(r.user_id)||avatarEmoji(),rank:rank.get(r.user_id)!==false&&rankingOwners.has(r.user_id)})),
    photos:canRead?await media.list(viewDate,posts.map(p=>p.id),noticeRows.map(n=>n.id),m):[],
    rms:rms.map(r=>({...r.body,id:r.id,memberId:r.user_id})),preferences:prefs?.body||{},
@@ -171,6 +172,7 @@ export function createHandler(db,{verifyUser,reauthenticate,fetchCalendar=fetch,
    if(existing?.source&&(b.date!==existing.body.date||mov.id!==oldMov?.id))bad('수업에서 연결된 동작과 날짜는 유지해주세요.');
    const body={id:existing?.id||crypto.randomUUID(),memberId:m.id,movementId:mov.id,movement:mov.name,lbs:b.lbs,date:b.date};if(existing?.source)body.source=existing.source;return commit(m.id,existing?'rm-update':'rm',body);
   }
+  if(path==='/api/notices/comment'){if(!uuid(b.id)||!uuid(b.requestId))bad('댓글 요청을 확인해주세요.');return result(db.rpc('onoff_notice_comment',{actor:m.id,p:{id:b.id,requestId:b.requestId,text:text(b.text,1,300,'댓글')}}));}
   if(path==='/api/community/read'){if(!uuid(b.id)||!['post','notice'].includes(b.kind))bad('읽은 게시글을 확인해주세요.');return communityViews.read(m,{id:b.id,kind:b.kind});}
 
   if(path==='/api/meetups'){
@@ -210,7 +212,8 @@ export function createHandler(db,{verifyUser,reauthenticate,fetchCalendar=fetch,
   if(path==='/api/rm-catalogue/delete'){if(typeof b.id!=='string'||!b.id||b.id.length>100)bad('종목을 확인해주세요.');return result(db.rpc('onoff_rm_archive',{actor:m.id,item_id:b.id}));}
   if(path==='/api/rm-catalogue'){let value;try{value=updateRmCatalogue(await setting('rmCatalogue',DEFAULT_RM_CATALOGUE),b,()=>crypto.randomUUID(),await setting('rmCategories',RM_CATEGORIES));}catch(e){bad(e.message);}await commit(m.id,'setting',{key:'rmCatalogue',value:value.catalogue});return {ok:true,...value};}
   if(path==='/api/movements'){const name=text(b.name,2,80,'동작 이름'),videoId=b.url?youtubeId(b.url):'';if(videoId===null)bad('유튜브 주소를 확인해주세요.');const categories=await videoCategories(),categoryId=b.categoryId||resolveVideoCategory(videoCategory(name,await setting('rmCatalogue',DEFAULT_RM_CATALOGUE)),categories,await setting('videoCategoryRedirects',{}));if(!categories.some(([id])=>id===categoryId))bad('분류를 선택해주세요.');let originalName=name;if(b.originalName){originalName=text(b.originalName,2,80,'기존 동작 이름');const items=await library(),source=findVideoMovement(items,originalName),target=findVideoMovement(items,name);if(!source)bad('수정할 동작을 찾을 수 없어요.',404);originalName=source.name;if(target&&target.name!==originalName)bad('이미 등록된 동작 이름이에요.',409);}return result(db.rpc('onoff_video_save',{actor:m.id,p:{originalName,name,videoId,categoryId,notes:text(b.notes,0,1000,'설명')}}));}
-  if(path==='/api/notices'){if(b.id&&!uuid(b.id))bad('공지를 확인해주세요.');if(b.action==='delete'){const value=await commit(m.id,'notices',{action:'delete',id:b.id});await media.cleanup();return value;}if(typeof b.pinned!=='boolean')bad('상단 고정 여부를 확인해주세요.');if(b.sendPush===true)permit(m,'push');const notice={id:b.id||crypto.randomUUID(),title:text(b.title,1,100,'제목'),body:text(b.body,1,5000,'내용'),pinned:b.pinned};await result(db.rpc('onoff_save_notice_photos',{actor:m.id,p:{...notice,photoIds:b.photoIds||[]}}));if(b.sendPush===true){permit(m,'push');await push.enqueue({id:'notice:'+notice.id+':'+crypto.randomUUID(),kind:'notices',payload:{title:notice.title,body:notice.body.slice(0,140),url:'/Onoffgym/#community',tag:'notice:'+notice.id}});}return {ok:true};}
+  if(path==='/api/notices'){if(b.id&&!uuid(b.id)||b.requestId&&!uuid(b.requestId))bad('공지를 확인해주세요.');if(b.action==='delete'){const value=await commit(m.id,'notices',{action:'delete',id:b.id});await media.cleanup();return value;}if(typeof b.pinned!=='boolean'||'sendPush' in b&&typeof b.sendPush!=='boolean')bad('공지 설정을 확인해주세요.');if(b.sendPush===true)permit(m,'push');const photoIds=b.photoIds||[];if(!Array.isArray(photoIds)||photoIds.length>3||photoIds.some(id=>!uuid(id))||new Set(photoIds).size!==photoIds.length)bad('첨부 사진을 확인해주세요.');const notice={id:b.id||crypto.randomUUID(),title:text(b.title,1,100,'제목'),body:text(b.body,1,5000,'내용'),pinned:b.pinned,sendPush:b.sendPush===true,requestId:b.requestId||crypto.randomUUID(),photoIds};return result(db.rpc('onoff_save_notice_photos',{actor:m.id,p:notice}));}
+
   if(path==='/api/holidays/sync')return {ok:true,calendar:await calendar(true)};
   bad('요청을 찾을 수 없어요.',404);
  }
